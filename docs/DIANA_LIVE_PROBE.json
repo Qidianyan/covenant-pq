@@ -1,11 +1,11 @@
 {
-  "generatedAtIso": "2026-12-01T16:30:18.898Z",
+  "generatedAtIso": "2026-12-01T16:32:49.369Z",
   "networkProbe": {
     "reachable": true,
-    "checkedAtIso": "2026-12-01T16:30:08.946Z",
+    "checkedAtIso": "2026-12-01T16:32:40.964Z",
     "chainId": "qorechain-diana",
     "evmChainId": 9800,
-    "evmBlockNumber": "11097246",
+    "evmBlockNumber": "11097348",
     "activePrecompiles": [
       "0x0000000000000000000000000000000000000901",
       "0x0000000000000000000000000000000000000C01",
@@ -21,7 +21,7 @@
     "livePrecompileVerify": {
       "passed": true,
       "tamperedRejected": true,
-      "latencyMs": 1235,
+      "latencyMs": 2057,
       "pubkeyBytes": 2592,
       "signatureBytes": 4627
     },
@@ -59,7 +59,7 @@
     "spendingRulesCount": 0
   },
   "evmBytecodeDrill": {
-    "executedAtIso": "2026-12-01T16:30:18.898Z",
+    "executedAtIso": "2026-12-01T16:32:49.369Z",
     "evmChainId": 9800,
     "nativeChainId": "qorechain-diana",
     "vaultAddress": "0xc5273abfb36550090095b1edec019216ad21be6c",
@@ -73,8 +73,8 @@
         "actualOutcome": "ALLOWED",
         "passed": true,
         "gasUsed": "121180",
-        "detail": "Transferred 80 fUSD with on-chain SHAKE-256 anchor 0xb71137dc0799…",
-        "receiptCommitment": "0xb71137dc0799cc86842e1d0688cd740d34aa46f197b2d09aa4ed6369539ae166"
+        "detail": "Transferred 80 fUSD with on-chain SHAKE-256 anchor 0x2e3431aab414…",
+        "receiptCommitment": "0x2e3431aab414be90251d14bcccab3506ce2b38ac72c7a2faf0b56082071eb31f"
       },
       {
         "id": "V2_SELECTOR_FIREWALL",
