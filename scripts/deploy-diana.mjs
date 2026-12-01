@@ -6,22 +6,61 @@
  * Requires >= 0.5 test QOR at qor1skx80zd2rrhxlw6aupnxp2ffptwvt36f8kf2v8
  * (or QORE_MNEMONIC / QORE_WALLET_FILE).
  */
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as qore from "@qorechain/sdk";
 import { createEvmClient, evmAccountFromPrivateKey, evmWindowCost, openEvmWindowMessage, deployContract, writeContract } from "@qorechain/evm";
+import { mldsa } from "@qorechain/pqc";
 import { generateSealKeys, buildRegisterKemKeyMessage } from "@qorechain/qoreseal";
-import { bytesToHex, keccak256, parseUnits, toHex } from "viem";
+import { bytesToHex, getAddress, isAddress, keccak256, parseUnits, toHex, zeroAddress } from "viem";
+import { privateKeyToAddress } from "viem/accounts";
 import {
   CONTRACT_ARTIFACTS,
-  createEphemeralQoreIdentity,
   signVaultOrder,
   sealAgentFlightRecord,
 } from "../packages/core/dist/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
+
+function resolveAgentController() {
+  const rawAddr = process.env.AGENT_CONTROLLER_ADDRESS?.trim();
+  if (rawAddr) {
+    if (!isAddress(rawAddr, { strict: true }) || rawAddr !== getAddress(rawAddr) || rawAddr.toLowerCase() === zeroAddress) {
+      throw new Error(
+        `Invalid AGENT_CONTROLLER_ADDRESS "${rawAddr}": must be a non-zero EIP-55 checksummed EVM address.`,
+      );
+    }
+    return {
+      address: rawAddr,
+      ephemeralPqKey: mldsa.keygen(),
+      ephemeral: false,
+    };
+  }
+
+  if (process.argv.includes("--ephemeral-agent")) {
+    const randomPriv = `0x${randomBytes(32).toString("hex")}`;
+    const address = privateKeyToAddress(randomPriv);
+    console.warn(
+      `[SECURITY WARNING] --ephemeral-agent passed: generated disposable random agentController ${address}. Do NOT use ephemeral agents in production; set AGENT_CONTROLLER_ADDRESS.`,
+    );
+    return {
+      address,
+      ephemeralPqKey: mldsa.keygen(),
+      ephemeral: true,
+    };
+  }
+
+  throw new Error(
+    "Missing required AGENT_CONTROLLER_ADDRESS env var (EIP-55 checksummed 0x... address). " +
+      "Refusing to deploy with any public/default test mnemonic. " +
+      "Configure AGENT_CONTROLLER_ADDRESS=0x... or pass --ephemeral-agent for disposable testing.",
+  );
+}
+
+const agentConfig = resolveAgentController();
 
 function loadMnemonic() {
   if (process.env.QORE_MNEMONIC) return process.env.QORE_MNEMONIC.trim();
@@ -120,7 +159,6 @@ const hybridSigner = new qore.EthNativeSigner(ownerAcct, { signMode: "hybrid", s
 const evmClient = await createEvmClient({ endpoints: { evmRpc } });
 const evmAcct = evmAccountFromPrivateKey(bytesToHex(ownerAcct.privateKey));
 const walletClient = evmClient.getWalletClient(evmAcct);
-const agentIdentity = createEphemeralQoreIdentity("legal winner thank year wave sausage worth useful legal winner thank yellow");
 const ownerPqcHash = keccak256(toHex(ownerAcct.pqc.publicKey));
 
 const deployTxHash = await deployContract(
@@ -131,7 +169,7 @@ const deployTxHash = await deployContract(
     args: [
       net.chainId,
       ownerPqcHash,
-      agentIdentity.address.hex,
+      agentConfig.address,
       86_400n,
       10n,
       parseUnits("0.05", 18),
@@ -199,7 +237,7 @@ const flight = sealAgentFlightRecord({
     gateVerdicts: [{ stage: "Diana Deploy", passed: true, detail: txHashSetCov }],
   },
   recipient: { mlkemPublicKey: sealKeys.mlkemPublicKey, x25519PublicKey: sealKeys.x25519PublicKey },
-  agentPqKey: agentIdentity.pq,
+  agentPqKey: agentConfig.ephemeralPqKey,
 });
 proofs.flightReceiptCommitment = flight.receiptCommitment;
 

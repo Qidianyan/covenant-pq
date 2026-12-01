@@ -8,6 +8,105 @@ import type { SealRecipient } from "@qorechain/qoreseal";
 import type { PqKeyPair } from "@qorechain/qoresign";
 
 export const MAX_EVAL_CLOCK_SKEW_SECONDS = 30;
+export const MAX_UINT256 = (1n << 256n) - 1n;
+
+export type StrictDecimalParseResult =
+  | { ok: true; value: bigint }
+  | { ok: false; code: "AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP" | "INVALID_AMOUNT"; detail: string };
+
+/**
+ * Pure string-based fixed-point parser that converts a non-negative decimal string
+ * to scaled BigInt units without ever going through IEEE-754 Number / Math.round(Infinity).
+ */
+export function parseDecimalUnitsStrict(raw: string, decimals: number): StrictDecimalParseResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, code: "INVALID_AMOUNT", detail: "Empty amount string." };
+  }
+  if (/^-|nan|infinity/i.test(trimmed)) {
+    const isInf = /infinity/i.test(trimmed) && !trimmed.startsWith("-");
+    return {
+      ok: false,
+      code: isInf ? "AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP" : "INVALID_AMOUNT",
+      detail: `Rejected unsafe amount literal "${trimmed.slice(0, 48)}".`,
+    };
+  }
+  const sciMatch = trimmed.match(/^\+?(\d+)(?:\.(\d+))?e\+?(\d+)$/i);
+  if (sciMatch) {
+    const intDigits = sciMatch[1].replace(/^0+(?=\d)/, "").length;
+    const expStr = sciMatch[3];
+    const exp = expStr.length > 6 ? 1_000_000 : Number(expStr);
+    if (intDigits + exp + decimals > 78) {
+      return {
+        ok: false,
+        code: "AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP",
+        detail: `Scientific notation amount "${trimmed.slice(0, 48)}" exceeds uint256 capacity.`,
+      };
+    }
+  }
+  const match = trimmed.match(/^\+?(\d+)(?:\.(\d+))?$/);
+  if (!match) {
+    return {
+      ok: false,
+      code: "INVALID_AMOUNT",
+      detail: `Malformed decimal amount "${trimmed.slice(0, 48)}".`,
+    };
+  }
+
+  const intPart = match[1].replace(/^0+(?=\d)/, "");
+  const fracPart = match[2] ?? "";
+  // 2^256 - 1 has 78 decimal digits; short-circuit before allocating huge strings/BigInts
+  if (intPart.length + decimals > 78) {
+    return {
+      ok: false,
+      code: "AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP",
+      detail: `Decimal magnitude (${intPart.length} digits) exceeds uint256 capacity.`,
+    };
+  }
+
+  const paddedFrac = fracPart.slice(0, decimals).padEnd(decimals, "0");
+  const scaled = BigInt(`${intPart}${paddedFrac}`);
+  if (scaled > MAX_UINT256) {
+    return {
+      ok: false,
+      code: "AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP",
+      detail: "Scaled amount exceeds uint256 maximum.",
+    };
+  }
+  return { ok: true, value: scaled };
+}
+
+export function parseUnits6Strict(raw: string): StrictDecimalParseResult {
+  return parseDecimalUnitsStrict(raw, 6);
+}
+
+export function parseUint256StringStrict(raw: string): StrictDecimalParseResult {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      code: /infinity/i.test(trimmed) ? "AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP" : "INVALID_AMOUNT",
+      detail: `Invalid uint256 integer string "${trimmed.slice(0, 48)}".`,
+    };
+  }
+  const clean = trimmed.replace(/^0+(?=\d)/, "");
+  if (clean.length > 78) {
+    return {
+      ok: false,
+      code: "AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP",
+      detail: `Integer string (${clean.length} digits) exceeds uint256 maximum.`,
+    };
+  }
+  const val = BigInt(clean);
+  if (val > MAX_UINT256) {
+    return {
+      ok: false,
+      code: "AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP",
+      detail: "Integer value exceeds uint256 maximum.",
+    };
+  }
+  return { ok: true, value: val };
+}
 
 export class StaleEvaluationClockError extends Error {
   constructor(deltaSeconds: number) {
@@ -25,6 +124,8 @@ export interface AgentActionProposal {
   target: string;
   tokenAddress: string; // 0x000...000 for native QOR
   amountUnits: bigint; // wei for native, raw units for ERC-20
+  amountErrorCode?: string;
+  amountErrorDetail?: string;
   calldataHex: string; // "0x" or 0x + selector + args
   rationale: string;
   proposedAtUnix: number;
@@ -102,17 +203,32 @@ export function synthesizeProposalFromIntent(args: {
     };
   }
 
-  const fusdMatch = text.match(/(\d+(?:\.\d+)?)\s*fusd/i);
+  const fusdMatch = text.match(/([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?|nan|[+-]?infinity)\s*fusd(?![a-z0-9])/i);
   if (fusdMatch) {
-    const whole = Number(fusdMatch[1]);
-    const rawUnits = BigInt(Math.round(whole * 1_000_000));
+    const parsed = parseDecimalUnitsStrict(fusdMatch[1], 6);
+    if (!parsed.ok) {
+      return {
+        proposalId: args.proposalId,
+        intentPrompt: text,
+        kind: "ERC20_PAYOUT",
+        target: addrMatch ? addrMatch[0] : args.defaults.vendorTarget,
+        tokenAddress: args.defaults.fusdAddress,
+        amountUnits: parsed.code === "AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP" ? MAX_UINT256 : 0n,
+        amountErrorCode: parsed.code,
+        amountErrorDetail: parsed.detail,
+        calldataHex: "0xa9059cbb",
+        rationale: `Rejected malformed or overflowing fUSD amount (${parsed.code}).`,
+        proposedAtUnix: args.nowUnix,
+        nonce: args.nonce,
+      };
+    }
     return {
       proposalId: args.proposalId,
       intentPrompt: text,
       kind: "ERC20_PAYOUT",
       target: addrMatch ? addrMatch[0] : args.defaults.vendorTarget,
       tokenAddress: args.defaults.fusdAddress,
-      amountUnits: rawUnits,
+      amountUnits: parsed.value,
       calldataHex: "0xa9059cbb",
       rationale: `Treasury vendor settlement of ${fusdMatch[1]} fUSD routed through AgentCovenantVault ERC-20 covenant.`,
       proposedAtUnix: args.nowUnix,
@@ -120,9 +236,38 @@ export function synthesizeProposalFromIntent(args: {
     };
   }
 
-  const qorMatch = text.match(/(\d+(?:\.\d+)?)\s*qor/i);
-  const qorVal = qorMatch ? Number(qorMatch[1]) : 0.05;
-  const weiUnits = BigInt(Math.round(qorVal * 1_000_000)) * 10n ** 12n;
+  const qorMatch = text.match(/([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?|nan|[+-]?infinity)\s*qor(?![a-z0-9])/i);
+  if (qorMatch) {
+    const parsedQor = parseDecimalUnitsStrict(qorMatch[1], 18);
+    if (!parsedQor.ok) {
+      return {
+        proposalId: args.proposalId,
+        intentPrompt: text,
+        kind: "NATIVE_PAYOUT",
+        target: addrMatch ? addrMatch[0] : args.defaults.vendorTarget,
+        tokenAddress: "0x0000000000000000000000000000000000000000",
+        amountUnits: parsedQor.code === "AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP" ? MAX_UINT256 : 0n,
+        amountErrorCode: parsedQor.code,
+        amountErrorDetail: parsedQor.detail,
+        calldataHex: "0x",
+        rationale: `Rejected malformed or overflowing QOR amount (${parsedQor.code}).`,
+        proposedAtUnix: args.nowUnix,
+        nonce: args.nonce,
+      };
+    }
+    return {
+      proposalId: args.proposalId,
+      intentPrompt: text,
+      kind: "NATIVE_PAYOUT",
+      target: addrMatch ? addrMatch[0] : args.defaults.vendorTarget,
+      tokenAddress: "0x0000000000000000000000000000000000000000",
+      amountUnits: parsedQor.value,
+      calldataHex: "0x",
+      rationale: `Native QOR treasury disbursement of ${qorMatch[1]} QOR bounded by scoped EVM window & epoch cap.`,
+      proposedAtUnix: args.nowUnix,
+      nonce: args.nonce,
+    };
+  }
 
   return {
     proposalId: args.proposalId,
@@ -130,9 +275,9 @@ export function synthesizeProposalFromIntent(args: {
     kind: "NATIVE_PAYOUT",
     target: addrMatch ? addrMatch[0] : args.defaults.vendorTarget,
     tokenAddress: "0x0000000000000000000000000000000000000000",
-    amountUnits: weiUnits,
+    amountUnits: 50_000_000_000_000_000n,
     calldataHex: "0x",
-    rationale: `Native QOR treasury disbursement of ${qorVal} QOR bounded by scoped EVM window & epoch cap.`,
+    rationale: "Native QOR treasury disbursement of 0.05 QOR bounded by scoped EVM window & epoch cap.",
     proposedAtUnix: args.nowUnix,
     nonce: args.nonce,
   };
@@ -220,8 +365,23 @@ export function evaluateAgentProposal(args: {
     args.proposal.calldataHex.length >= 10
       ? args.proposal.calldataHex.slice(0, 10).toLowerCase()
       : "0x00000000";
+  const allowlistedSelectors = (
+    Object.entries(args.spec.allowedSelectorsByTarget).find(
+      ([k]) => k.toLowerCase() === targetLower,
+    )?.[1] ?? []
+  ).map((s) => s.toLowerCase());
 
-  if (!targetAllowed) {
+  if (
+    args.proposal.kind === "CONTRACT_CALL" &&
+    (BLOCKED_ERC20_SELECTORS as readonly string[]).includes(selector)
+  ) {
+    blockedReasonCode ??= "SELECTOR_BLOCKED";
+    stages.push({
+      stage: "3. Target & Selector Firewall",
+      passed: false,
+      detail: `Selector ${selector} (ERC-20/721 approval or raw transfer bypass) is permanently blocked in CONTRACT_CALL; route ERC-20 payouts through ERC20_PAYOUT.`,
+    });
+  } else if (!targetAllowed) {
     blockedReasonCode ??= "TARGET_NOT_ALLOWED";
     stages.push({
       stage: "3. Target & Selector Firewall",
@@ -230,19 +390,7 @@ export function evaluateAgentProposal(args: {
     });
   } else if (
     args.proposal.kind === "CONTRACT_CALL" &&
-    (BLOCKED_ERC20_SELECTORS as readonly string[]).includes(selector)
-  ) {
-    blockedReasonCode ??= "SELECTOR_BLOCKED";
-    stages.push({
-      stage: "3. Target & Selector Firewall",
-      passed: false,
-      detail: `Selector ${selector} (approve/allowance escalation) is permanently blocked.`,
-    });
-  } else if (
-    args.proposal.kind === "CONTRACT_CALL" &&
-    !(args.spec.allowedSelectorsByTarget[args.proposal.target] ?? [])
-      .map((s) => s.toLowerCase())
-      .includes(selector)
+    !allowlistedSelectors.includes(selector)
   ) {
     blockedReasonCode ??= "SELECTOR_NOT_ALLOWED";
     stages.push({
@@ -259,7 +407,21 @@ export function evaluateAgentProposal(args: {
   }
 
   // Stage 4: Native QOR & ERC-20 Token Dual-Cap Enforcement
-  if (args.proposal.kind === "ERC20_PAYOUT") {
+  if (args.proposal.amountErrorCode) {
+    blockedReasonCode ??= args.proposal.amountErrorCode;
+    stages.push({
+      stage: "4. Dual-Asset Spend Caps",
+      passed: false,
+      detail: `DENY: ${args.proposal.amountErrorCode} — ${args.proposal.amountErrorDetail ?? "Amount failed strict uint256 decimal validation."}`,
+    });
+  } else if (args.proposal.amountUnits > MAX_UINT256) {
+    blockedReasonCode ??= "AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP";
+    stages.push({
+      stage: "4. Dual-Asset Spend Caps",
+      passed: false,
+      detail: "DENY: AMOUNT_EXCEEDS_MAX_UINT256_OR_CAP — Proposed amount exceeds uint256.",
+    });
+  } else if (args.proposal.kind === "ERC20_PAYOUT") {
     const tokPolicy = args.spec.erc20Tokens.find(
       (t) => t.address.toLowerCase() === args.proposal.tokenAddress.toLowerCase(),
     );

@@ -18,6 +18,10 @@ contract AgentCovenantVault {
     bytes4 public constant SEL_APPROVE = 0x095ea7b3;
     bytes4 public constant SEL_SET_APPROVAL_FOR_ALL = 0xa22cb465;
     bytes4 public constant SEL_INCREASE_ALLOWANCE = 0x39509351;
+    bytes4 public constant SEL_ERC20_TRANSFER = 0xa9059cbb;
+    bytes4 public constant SEL_ERC20_TRANSFER_FROM = 0x23b872dd;
+    bytes4 public constant SEL_ERC721_SAFE_TRANSFER_FROM = 0x42842e0e;
+    bytes4 public constant SEL_ERC721_SAFE_TRANSFER_FROM_DATA = 0xb88d4fde;
 
     error UnauthorizedOwner();
     error UnauthorizedAgent();
@@ -27,6 +31,7 @@ contract AgentCovenantVault {
     error InvalidAddress();
     error InvalidBounds();
     error TokenNotPermitted();
+    error TokenNotContract();
     error ExceedsPerTxCap();
     error ExceedsEpochCap();
     error ExceedsTxLimit();
@@ -35,6 +40,8 @@ contract AgentCovenantVault {
     error SelectorNotAllowed();
     error MalformedCalldata();
     error InvalidPqcSignature();
+    error UnsupportedPqcScheme();
+    error InvalidPqcPublicKey();
     error OwnerPqcKeyNotProven();
     error InvalidNonce();
     error DeadlineExpired();
@@ -103,6 +110,11 @@ contract AgentCovenantVault {
     );
     event EmergencyFrozen(address indexed actor, bool byPqcOrder, bytes32 indexed receiptCommitment);
     event EmergencyUnfrozen(address indexed actor);
+    event OwnerPqcKeyRotated(
+        bytes32 indexed previousPqcKeyHash,
+        bytes32 indexed newPqcKeyHash,
+        uint8 scheme
+    );
     event CovenantExecutionRecorded(
         uint256 indexed executionId,
         address indexed agent,
@@ -162,7 +174,7 @@ contract AgentCovenantVault {
         maxTxPerEpoch = _maxTxPerEpoch;
         currentEpoch = block.timestamp / EPOCH_DURATION;
 
-        // Fail-closed baseline: permit native QOR within explicit caps, block ERC-20 approvals.
+        // Fail-closed baseline: permit native QOR within explicit caps, block ERC-20/721 approvals & raw transfer bypasses.
         tokenCovenants[address(0)] = TokenCovenant({
             permitted: _nativeEpochCap > 0,
             perTxCap: _nativePerTxCap,
@@ -174,6 +186,10 @@ contract AgentCovenantVault {
         blockedSelectors[SEL_APPROVE] = true;
         blockedSelectors[SEL_SET_APPROVAL_FOR_ALL] = true;
         blockedSelectors[SEL_INCREASE_ALLOWANCE] = true;
+        blockedSelectors[SEL_ERC20_TRANSFER] = true;
+        blockedSelectors[SEL_ERC20_TRANSFER_FROM] = true;
+        blockedSelectors[SEL_ERC721_SAFE_TRANSFER_FROM] = true;
+        blockedSelectors[SEL_ERC721_SAFE_TRANSFER_FROM_DATA] = true;
 
         emit VaultInitialized(owner, _agentController, _ownerPqcKeyHash, leaseExpiry);
         emit TokenCovenantUpdated(
@@ -185,6 +201,18 @@ contract AgentCovenantVault {
     }
 
     receive() external payable {}
+
+    /// @notice Returns true for token transfer/approval selectors permanently banned from executeGuardedCall.
+    function isImmutableBlockedSelector(bytes4 selector) public pure returns (bool) {
+        return
+            selector == SEL_APPROVE ||
+            selector == SEL_SET_APPROVAL_FOR_ALL ||
+            selector == SEL_INCREASE_ALLOWANCE ||
+            selector == SEL_ERC20_TRANSFER ||
+            selector == SEL_ERC20_TRANSFER_FROM ||
+            selector == SEL_ERC721_SAFE_TRANSFER_FROM ||
+            selector == SEL_ERC721_SAFE_TRANSFER_FROM_DATA;
+    }
 
     /// @notice Returns the current epoch index and remaining execution quota.
     function getWindowStats() external view returns (ExecutionWindowStats memory stats) {
@@ -270,6 +298,13 @@ contract AgentCovenantVault {
         bytes calldata mlDsaSignature
     ) external nonReentrant {
         if (target == address(0) || target == address(this)) revert InvalidAddress();
+        if (
+            selectorAllowed &&
+            selector != bytes4(0) &&
+            (isImmutableBlockedSelector(selector) || blockedSelectors[selector])
+        ) {
+            revert SelectorBlocked();
+        }
 
         bytes32 digest = keccak256(
             abi.encode(
@@ -327,6 +362,64 @@ contract AgentCovenantVault {
         maxTxPerEpoch = newMaxTxPerEpoch;
 
         emit AgentLeaseUpdated(newAgentController, leaseExpiry, newMaxTxPerEpoch);
+    }
+
+    /// @notice Rotates the authorized owner ML-DSA-87 public key hash, authorized by the current owner's ML-DSA-87 signature.
+    /// @dev Compatible whether executed before or after Cosmos MsgRotatePQCKey updates 0x0a02 pqcKeyStatus(owner).
+    function rotateOwnerPqcKey(
+        bytes calldata newPqcPubkey,
+        uint8 scheme,
+        bytes calldata currentOwnerPubkey,
+        bytes calldata ownerSignature,
+        uint64 nonce,
+        uint64 deadline
+    ) external nonReentrant {
+        if (scheme != ML_DSA_87_ALGO_ID) revert UnsupportedPqcScheme();
+        if (newPqcPubkey.length != 2592) revert InvalidPqcPublicKey();
+
+        bytes32 newKeyHash = keccak256(newPqcPubkey);
+        if (newKeyHash == bytes32(0) || newKeyHash == ownerPqcKeyHash) revert InvalidBounds();
+
+        bytes32 digest = keccak256(
+            abi.encode(
+                "ROTATE_OWNER_PQC_KEY",
+                address(this),
+                block.chainid,
+                newKeyHash,
+                scheme,
+                uint256(nonce),
+                uint256(deadline)
+            )
+        );
+
+        if (block.timestamp > uint256(deadline)) revert DeadlineExpired();
+        if (uint256(nonce) != pqcNonce) revert InvalidNonce();
+        if (keccak256(currentOwnerPubkey) != ownerPqcKeyHash) revert InvalidPqcSignature();
+
+        if (enforceOnChainPqcKeyStatus) {
+            (bool registered, uint8 algoId, bytes memory onChainPk, bool proven) =
+                IQorePQCKeyStatus(PQC_KEY_STATUS_PRECOMPILE).pqcKeyStatus(owner);
+            if (!registered || !proven || algoId != ML_DSA_87_ALGO_ID) {
+                revert OwnerPqcKeyNotProven();
+            }
+            bytes32 onChainHash = keccak256(onChainPk);
+            if (onChainHash != ownerPqcKeyHash && onChainHash != newKeyHash) {
+                revert OwnerPqcKeyNotProven();
+            }
+        }
+
+        bytes memory prefixedMessage = buildAuthenticatedMessage("ROTATE_OWNER_PQC_KEY", digest);
+        bool ok = IQorePQCVerify(PQC_VERIFY_PRECOMPILE).pqcVerify(
+            currentOwnerPubkey,
+            ownerSignature,
+            prefixedMessage
+        );
+        if (!ok) revert InvalidPqcSignature();
+
+        pqcNonce = uint256(nonce) + 1;
+        bytes32 previousHash = ownerPqcKeyHash;
+        ownerPqcKeyHash = newKeyHash;
+        emit OwnerPqcKeyRotated(previousHash, newKeyHash, scheme);
     }
 
     /// @notice Emergency kill-switch callable by ANY relayer carrying a valid owner ML-DSA-87 signature.
@@ -441,16 +534,21 @@ contract AgentCovenantVault {
         bytes32 receiptCommitment
     ) external onlyActiveAgent nonReentrant returns (bytes memory result) {
         if (target == address(0) || target == address(this)) revert InvalidAddress();
-        if (!allowedTargets[target]) revert TargetNotAllowed();
         if (data.length > 0 && data.length < 4) revert MalformedCalldata();
-        if (address(this).balance < value) revert InsufficientVaultBalance();
 
         bytes4 selector = bytes4(0);
         if (data.length >= 4) {
             selector = bytes4(data[0:4]);
-            if (blockedSelectors[selector]) revert SelectorBlocked();
-            if (!allowedTargetSelectors[target][selector]) revert SelectorNotAllowed();
+            if (isImmutableBlockedSelector(selector) || blockedSelectors[selector]) {
+                revert SelectorBlocked();
+            }
         }
+
+        if (!allowedTargets[target]) revert TargetNotAllowed();
+        if (data.length >= 4 && !allowedTargetSelectors[target][selector]) {
+            revert SelectorNotAllowed();
+        }
+        if (address(this).balance < value) revert InsufficientVaultBalance();
 
         _consumeExecutionQuota();
         if (value > 0) {
@@ -533,12 +631,13 @@ contract AgentCovenantVault {
     }
 
     function _safeErc20Transfer(address token, address to, uint256 amount) internal {
+        if (token.code.length == 0) revert TokenNotContract();
         (bool ok, bytes memory ret) = token.call(
             abi.encodeWithSelector(bytes4(0xa9059cbb), to, amount)
         );
         if (!ok) revert ExternalCallFailed();
         if (ret.length > 0) {
-            if (!abi.decode(ret, (bool))) revert ExternalCallFailed();
+            if (ret.length < 32 || !abi.decode(ret, (bool))) revert ExternalCallFailed();
         }
     }
 

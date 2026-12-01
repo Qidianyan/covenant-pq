@@ -5,6 +5,7 @@ import {
   createEphemeralQoreIdentity,
   createRecipientSealBundle,
   evaluateAgentProposal,
+  parseUint256StringStrict,
   probeDianaLive,
   runAdversarialDrillSuite,
   sealAgentFlightRecord,
@@ -13,42 +14,137 @@ import {
   type CovenantSpec,
   type SignedVaultOrder,
 } from "@covenant-pq/core";
+import { BIP39_ENGLISH_WORDS } from "./bip39-words.js";
 
 const FORBIDDEN_KEY_NAMES = new Set([
   "mnemonic",
+  "mnemonicphrase",
   "seedphrase",
+  "recoveryphrase",
   "privatekey",
   "secretkey",
   "privkey",
   "seed",
   "passphrase",
+  "secret",
+  "signingkey",
+  "xprv",
+  "wif",
+  "agented25519privatekeyhex",
 ]);
+
+const PUBLIC_HASH_KEY_NAMES = new Set([
+  "digest",
+  "receiptcommitment",
+  "commitment",
+  "txhash",
+  "policyhash",
+  "ownerpqckeyhash",
+  "blockhash",
+  "merkleroot",
+  "aad",
+]);
+
+const MNEMONIC_WORD_COUNTS = [24, 21, 18, 15, 12] as const;
+const STANDALONE_64_HEX = /^(?:0x)?[0-9a-fA-F]{64}$/;
+const EMBEDDED_64_HEX = /(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])/;
+const CANONICAL_COMMAND_PAYLOAD =
+  /^CovenantPQ v1\|[A-Z0-9_]+\|vault=0x[0-9a-fA-F]{40}\|digest=0x[0-9a-fA-F]{64}$/;
+
+function containsBip39Mnemonic(raw: string): boolean {
+  const tokens = raw
+    .trim()
+    .split(/[\s,]+/)
+    .map((t) => t.replace(/^["'`(\[{<]+|["'`)\]}>.,:;!?]+$/g, "").toLowerCase())
+    .filter((t) => t.length > 0);
+
+  if (tokens.length < 12) return false;
+  for (const count of MNEMONIC_WORD_COUNTS) {
+    if (tokens.length < count) continue;
+    for (let i = 0; i <= tokens.length - count; i++) {
+      let allMatch = true;
+      for (let j = 0; j < count; j++) {
+        if (!BIP39_ENGLISH_WORDS.has(tokens[i + j])) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Hard security boundary: MCP tools MUST NEVER receive private keys, mnemonics,
- * or raw secret seeds in tool parameters.
+ * or raw secret seeds in tool parameters (including nested JSON strings).
  */
-export function assertNoSecretInputs(value: unknown, path = "args"): void {
+export function assertNoSecretInputs(
+  value: unknown,
+  path = "args",
+  keyName = "",
+  depth = 0,
+): void {
+  if (depth > 16) {
+    throw new Error(`SecretInputRefusedError at ${path}: maximum nesting depth exceeded.`);
+  }
   if (typeof value === "string") {
-    if (/BEGIN\s+(RSA|EC|PRIVATE|OPENSSH)\s+KEY/i.test(value)) {
+    if (/BEGIN\s+(?:[A-Z0-9]+\s+)*PRIVATE\s+KEY/i.test(value)) {
       throw new Error(`SecretInputRefusedError at ${path}: PEM private keys are forbidden.`);
     }
-    const words = value.trim().split(/\s+/);
-    if ((words.length === 12 || words.length === 24) && words.every((w) => /^[a-z]{3,10}$/.test(w))) {
-      throw new Error(`SecretInputRefusedError at ${path}: BIP-39 mnemonics are forbidden in MCP arguments.`);
+    if (containsBip39Mnemonic(value)) {
+      throw new Error(
+        `SecretInputRefusedError at ${path}: BIP-39 mnemonics are forbidden in MCP arguments.`,
+      );
+    }
+
+    const normKey = keyName.toLowerCase().replace(/[_-]/g, "");
+    const trimmed = value.trim();
+
+    if (
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    ) {
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(trimmed);
+      } catch {
+        parsedJson = undefined;
+      }
+      if (parsedJson && typeof parsedJson === "object") {
+        assertNoSecretInputs(parsedJson, `${path}(json)`, keyName, depth + 1);
+        return;
+      }
+    }
+
+    const allowPublicHash = PUBLIC_HASH_KEY_NAMES.has(normKey) && STANDALONE_64_HEX.test(trimmed);
+    const allowCanonicalPayload =
+      normKey === "commandpayload" && CANONICAL_COMMAND_PAYLOAD.test(trimmed);
+    if (!allowPublicHash && !allowCanonicalPayload && EMBEDDED_64_HEX.test(value)) {
+      throw new Error(
+        `SecretInputRefusedError at ${path}: raw 64-hex private key material is forbidden in MCP arguments.`,
+      );
     }
     return;
   }
   if (Array.isArray(value)) {
-    value.forEach((item, idx) => assertNoSecretInputs(item, `${path}[${idx}]`));
+    value.forEach((item, idx) => assertNoSecretInputs(item, `${path}[${idx}]`, keyName, depth + 1));
     return;
   }
   if (value && typeof value === "object") {
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (FORBIDDEN_KEY_NAMES.has(k.toLowerCase().replace(/[_-]/g, ""))) {
-        throw new Error(`SecretInputRefusedError: field "${k}" is forbidden in MCP tool arguments.`);
+      const norm = k.toLowerCase().replace(/[_-]/g, "");
+      if (
+        FORBIDDEN_KEY_NAMES.has(norm) ||
+        /(?:privatekey|secretkey|privkey|mnemonic|seedphrase|passphrase|signingkey|recoveryphrase)$/.test(
+          norm,
+        )
+      ) {
+        throw new Error(
+          `SecretInputRefusedError: field "${k}" is forbidden in MCP tool arguments at ${path}.`,
+        );
       }
-      assertNoSecretInputs(v, `${path}.${k}`);
+      assertNoSecretInputs(v, `${path}.${k}`, k, depth + 1);
     }
   }
 }
@@ -100,6 +196,24 @@ export function createCovenantMcpServer(): McpServer {
     },
     async (args) => {
       assertNoSecretInputs(args);
+      const nativePerTxParsed = parseUint256StringStrict(args.nativePerTxUqor);
+      const nativeDailyParsed = parseUint256StringStrict(args.nativeDailyUqor);
+      if (!nativePerTxParsed.ok || !nativeDailyParsed.ok) {
+        const failed = !nativePerTxParsed.ok ? nativePerTxParsed : nativeDailyParsed;
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: serializeBigInt({
+                approved: false,
+                blockedReasonCode: failed.ok ? "INVALID_AMOUNT" : failed.code,
+                detail: failed.ok ? "Invalid native cap." : failed.detail,
+              }),
+            },
+          ],
+        };
+      }
       const spec: CovenantSpec = {
         chainId: args.chainId,
         ownerAddress: args.ownerAddress,
@@ -110,8 +224,8 @@ export function createCovenantMcpServer(): McpServer {
         maxTxsPerWindow: args.maxTxsPerWindow,
         maxGasPerTx: 500_000n,
         maxFeePerGasWei: 112_500_000_000n,
-        nativePerTxUqor: BigInt(args.nativePerTxUqor),
-        nativeDailyUqor: BigInt(args.nativeDailyUqor),
+        nativePerTxUqor: nativePerTxParsed.value,
+        nativeDailyUqor: nativeDailyParsed.value,
         erc20Tokens: [],
         allowedTargets: args.allowedTargets,
         allowedSelectorsByTarget: {},
@@ -140,6 +254,39 @@ export function createCovenantMcpServer(): McpServer {
     },
     async (args) => {
       assertNoSecretInputs(args);
+      const nativePerTxParsed = parseUint256StringStrict(args.nativePerTxUqor);
+      const nativeDailyParsed = parseUint256StringStrict(args.nativeDailyUqor);
+      const fusdPerTxParsed = parseUint256StringStrict(args.fusdPerTxUnits);
+      const fusdDailyParsed = parseUint256StringStrict(args.fusdDailyUnits);
+      if (
+        !nativePerTxParsed.ok ||
+        !nativeDailyParsed.ok ||
+        !fusdPerTxParsed.ok ||
+        !fusdDailyParsed.ok
+      ) {
+        const failed = [
+          nativePerTxParsed,
+          nativeDailyParsed,
+          fusdPerTxParsed,
+          fusdDailyParsed,
+        ].find((p): p is Extract<typeof p, { ok: false }> => !p.ok);
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: serializeBigInt({
+                evaluation: {
+                  approved: false,
+                  blockedReasonCode: failed?.code ?? "INVALID_AMOUNT",
+                  detail: `DENY: ${failed?.code ?? "INVALID_AMOUNT"} — ${failed?.detail ?? "Invalid cap value."}`,
+                },
+              }),
+            },
+          ],
+        };
+      }
+
       const owner = createEphemeralQoreIdentity(
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
       );
@@ -153,6 +300,7 @@ export function createCovenantMcpServer(): McpServer {
         pqKey: owner.pq,
       });
       const nowUnix = Math.floor(Date.now() / 1000);
+      const protocolTarget = "0x5555555555555555555555555555555555555555";
       const spec: CovenantSpec = {
         chainId: "qorechain-diana",
         ownerAddress: owner.address.bech32,
@@ -163,19 +311,19 @@ export function createCovenantMcpServer(): McpServer {
         maxTxsPerWindow: 5,
         maxGasPerTx: 500_000n,
         maxFeePerGasWei: 112_500_000_000n,
-        nativePerTxUqor: BigInt(args.nativePerTxUqor),
-        nativeDailyUqor: BigInt(args.nativeDailyUqor),
+        nativePerTxUqor: nativePerTxParsed.value,
+        nativeDailyUqor: nativeDailyParsed.value,
         erc20Tokens: [
           {
             address: args.fusdAddress,
             symbol: "fUSD",
             decimals: 6,
-            perTxUnits: BigInt(args.fusdPerTxUnits),
-            dailyUnits: BigInt(args.fusdDailyUnits),
+            perTxUnits: fusdPerTxParsed.value,
+            dailyUnits: fusdDailyParsed.value,
           },
         ],
-        allowedTargets: [args.vendorTarget, args.fusdAddress],
-        allowedSelectorsByTarget: { [args.fusdAddress]: ["0xa9059cbb"] },
+        allowedTargets: [args.vendorTarget, protocolTarget],
+        allowedSelectorsByTarget: { [protocolTarget]: ["0x0c958eac"] },
         spendingRules: [
           {
             id: "covenant-primary",
@@ -281,6 +429,22 @@ export function createCovenantMcpServer(): McpServer {
     async (args) => {
       assertNoSecretInputs(args);
       const parsed = JSON.parse(args.signedOrderJson) as SignedVaultOrder;
+      if (parsed?.order && typeof parsed.order === "object") {
+        const orderObj = parsed.order as unknown as Record<string, unknown>;
+        for (const numField of [
+          "evmChainId",
+          "nonce",
+          "deadline",
+          "perTxCap",
+          "epochCap",
+          "leaseSeconds",
+          "newMaxTxPerEpoch",
+        ]) {
+          if (typeof orderObj[numField] === "string" || typeof orderObj[numField] === "number") {
+            orderObj[numField] = BigInt(orderObj[numField] as string | number);
+          }
+        }
+      }
       const result = verifySignedVaultOrder({
         nativeChainId: args.nativeChainId,
         signed: parsed,

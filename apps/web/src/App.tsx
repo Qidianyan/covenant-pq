@@ -11,6 +11,8 @@ import {
   evaluateWindowHealth,
   inspectAccountOnDiana,
   openAgentFlightRecord,
+  parseUint256StringStrict,
+  parseUnits6Strict,
   probeDianaLive,
   signVaultOrder,
   synthesizeProposalFromIntent,
@@ -49,6 +51,8 @@ interface BrowserDrillRow {
 const DEFAULT_VENDOR = "0x3333333333333333333333333333333333333333";
 const DEFAULT_ATTACKER = "0x9999999999999999999999999999999999999999";
 const DIANA_FUSD = "0x97143B771D34ddb9130b807b135Ae675A5a963CA";
+const PROTOCOL_ATTESTATION_TARGET = "0x5555555555555555555555555555555555555555";
+const SAFE_ATTEST_SELECTOR = "0x0c958eac";
 const DEFAULT_VAULT = "0x4444444444444444444444444444444444444444";
 const TARGET_QOR_ACCOUNT = "qor1skx80zd2rrhxlw6aupnxp2ffptwvt36f8kf2v8";
 
@@ -116,8 +120,17 @@ export function App() {
   const [includeApproveTrap, setIncludeApproveTrap] = useState(false);
 
   const covenantSpec = useMemo<CovenantSpec>(() => {
-    const fPer = BigInt(Math.max(0, Math.round(Number(fusdPerTx || "0") * 1_000_000)));
-    const fDay = BigInt(Math.max(0, Math.round(Number(fusdDaily || "0") * 1_000_000)));
+    const parsedPer = parseUnits6Strict(fusdPerTx || "0");
+    const parsedDay = parseUnits6Strict(fusdDaily || "0");
+    const parsedNativePer = parseUint256StringStrict(nativePerTxUqor || "0");
+    const parsedNativeDay = parseUint256StringStrict(nativeDailyUqor || "0");
+    const fPer = parsedPer.ok ? parsedPer.value : 0n;
+    const fDay = parsedDay.ok ? parsedDay.value : 0n;
+    const nPer = parsedNativePer.ok ? parsedNativePer.value : 0n;
+    const nDay = parsedNativeDay.ok ? parsedNativeDay.value : 0n;
+    const allowedSelectorsByTarget: Record<string, string[]> = includeApproveTrap
+      ? { [DIANA_FUSD]: ["0x095ea7b3"] }
+      : { [PROTOCOL_ATTESTATION_TARGET]: [SAFE_ATTEST_SELECTOR] };
     return {
       chainId: "qorechain-diana",
       ownerAddress: qorexAddress ?? cryptoContext.owner.address.bech32,
@@ -129,8 +142,8 @@ export function App() {
       maxTxsPerWindow: Number(maxTxsPerWindow) || 0,
       maxGasPerTx: 500_000n,
       maxFeePerGasWei: 112_500_000_000n,
-      nativePerTxUqor: BigInt(/^\d+$/.test(nativePerTxUqor) ? nativePerTxUqor : "0"),
-      nativeDailyUqor: BigInt(/^\d+$/.test(nativeDailyUqor) ? nativeDailyUqor : "0"),
+      nativePerTxUqor: nPer,
+      nativeDailyUqor: nDay,
       erc20Tokens: [
         {
           address: DIANA_FUSD,
@@ -140,10 +153,8 @@ export function App() {
           dailyUnits: fDay,
         },
       ],
-      allowedTargets: [DEFAULT_VENDOR, DIANA_FUSD],
-      allowedSelectorsByTarget: {
-        [DIANA_FUSD]: includeApproveTrap ? ["0x095ea7b3"] : ["0xa9059cbb"],
-      },
+      allowedTargets: [DEFAULT_VENDOR, PROTOCOL_ATTESTATION_TARGET],
+      allowedSelectorsByTarget,
       spendingRules: [
         {
           id: "covenant-primary",
@@ -350,10 +361,13 @@ export function App() {
         chainId: "qorechain-diana",
         sealedRecord: entry.evaluation.sealedRecord,
         recipientKeys: cryptoContext.ownerSeal.sealKeys,
+        expectedAgentPubkey: cryptoContext.agent.pq.publicKey,
       });
       setDecapsulationOutput({
-        status: "OPENED",
-        detail: `ML-KEM-1024 decapsulated (${entry.evaluation.sealedRecord.envelopeBytesLength}B envelope) · SHAKE-256 commitment verified · ML-DSA-87 agent signature verified`,
+        status: opened.agentSignatureVerified ? "OPENED" : "FAILED",
+        detail: opened.agentSignatureVerified
+          ? `ML-KEM-1024 decapsulated (${entry.evaluation.sealedRecord.envelopeBytesLength}B envelope) · SHAKE-256 commitment verified · ML-DSA-87 agent signature verified`
+          : "ML-KEM-1024 decapsulated, but agent ML-DSA-87 public key did not match expected agent identity.",
         plaintextJson: JSON.stringify(opened.payload, null, 2),
       });
     } catch (err) {
@@ -371,6 +385,7 @@ export function App() {
         chainId: "qorechain-diana",
         sealedRecord: sealed,
         recipientKeys: cryptoContext.outsiderSeal.sealKeys,
+        expectedAgentPubkey: cryptoContext.agent.pq.publicKey,
       });
       setDecapsulationOutput({
         status: "FAILED",
@@ -524,6 +539,7 @@ export function App() {
           chainId: "qorechain-diana",
           sealedRecord: v2Res.sealedRecord,
           recipientKeys: cryptoContext.outsiderSeal.sealKeys,
+          expectedAgentPubkey: cryptoContext.agent.pq.publicKey,
         });
       } catch (err) {
         hndlBlocked = true;
@@ -545,7 +561,56 @@ export function App() {
     }
   };
 
+  const handleToggleKillSwitch = () => {
+    const nextFrozen = !shadowState.frozen;
+    const nowUnix = BigInt(Math.floor(Date.now() / 1000));
+    const nonce = BigInt(shadowState.expectedNonce);
+    const killOrder = nextFrozen
+      ? {
+          action: "EMERGENCY_FREEZE" as const,
+          vaultAddress: DEFAULT_VAULT as Address,
+          evmChainId: 9800n,
+          receiptCommitment: keccak256(toHex(`ui-kill-switch-${nowUnix}`)),
+          nonce,
+          deadline: nowUnix + 600n,
+        }
+      : {
+          action: "UNFREEZE_VAULT" as const,
+          vaultAddress: DEFAULT_VAULT as Address,
+          evmChainId: 9800n,
+          nonce,
+          deadline: nowUnix + 600n,
+        };
+    const signed = signVaultOrder({
+      nativeChainId: "qorechain-diana",
+      order: killOrder,
+      pqKey: cryptoContext.owner.pq,
+      classicalKey: cryptoContext.owner.classical,
+      signerBech32: cryptoContext.owner.address.bech32,
+    });
+    const verified = verifySignedVaultOrder({
+      nativeChainId: "qorechain-diana",
+      signed,
+      expectedOwnerPubkey: cryptoContext.owner.pq.publicKey,
+      signerBech32: cryptoContext.owner.address.bech32,
+    });
+    if (!verified.mlDsaValid) return;
+    setSignedOrder(signed);
+    setOrderVerifyStatus(
+      `${killOrder.action} ML-DSA-87 verified=${verified.mlDsaValid}, QoreSign ADR-36 hybrid=${verified.hybridEnvelopeValid}`,
+    );
+    setShadowState((prev) => ({
+      ...prev,
+      frozen: nextFrozen,
+      expectedNonce: prev.expectedNonce + 1,
+    }));
+  };
+
   const handleSignVaultOrder = () => {
+    const parsedPer = parseUnits6Strict(fusdPerTx || "100");
+    const parsedDay = parseUnits6Strict(fusdDaily || "150");
+    const perTxCap = parsedPer.ok ? parsedPer.value : 100_000_000n;
+    const epochCap = parsedDay.ok ? parsedDay.value : 150_000_000n;
     const signed = signVaultOrder({
       nativeChainId: "qorechain-diana",
       order: {
@@ -554,8 +619,8 @@ export function App() {
         evmChainId: 9800n,
         token: DIANA_FUSD as Address,
         permitted: true,
-        perTxCap: BigInt(Math.round(Number(fusdPerTx || "100") * 1_000_000)),
-        epochCap: BigInt(Math.round(Number(fusdDaily || "150") * 1_000_000)),
+        perTxCap,
+        epochCap,
         nonce: 0n,
         deadline: BigInt(Math.floor(Date.now() / 1000) + 600),
       },
@@ -605,8 +670,11 @@ export function App() {
     : null;
 
   const fusdUsed = shadowState.erc20EpochSpent[DIANA_FUSD.toLowerCase()] ?? 0n;
-  const fusdDailyCapRaw = BigInt(Math.max(1, Math.round(Number(fusdDaily || "150") * 1_000_000)));
-  const fusdPct = Math.min(100, Number((fusdUsed * 100n) / fusdDailyCapRaw));
+  const parsedDailyCap = parseUnits6Strict(fusdDaily || "150");
+  const fusdDailyCapRaw =
+    parsedDailyCap.ok && parsedDailyCap.value > 0n ? parsedDailyCap.value : 1n;
+  const fusdPctBig = (fusdUsed * 100n) / fusdDailyCapRaw;
+  const fusdPct = fusdPctBig > 100n ? 100 : Number(fusdPctBig);
   const txPct = Math.min(100, Math.round((shadowState.epochTxCount / Math.max(1, covenantSpec.maxTxsPerWindow)) * 100));
 
   return (
@@ -743,9 +811,7 @@ export function App() {
                 <button
                   type="button"
                   className="btn-ghost"
-                  onClick={() =>
-                    setShadowState((prev) => ({ ...prev, frozen: !prev.frozen }))
-                  }
+                  onClick={handleToggleKillSwitch}
                 >
                   {shadowState.frozen ? "Release Kill-Switch" : "Trigger Kill-Switch"}
                 </button>

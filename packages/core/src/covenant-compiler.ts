@@ -16,7 +16,24 @@ export const BLOCKED_ERC20_SELECTORS = [
   "0x095ea7b3", // approve(address,uint256)
   "0xa22cb465", // setApprovalForAll(address,bool)
   "0x39509351", // increaseAllowance(address,uint256)
+  "0xa9059cbb", // transfer(address,uint256) - must use executeTokenPayout
+  "0x23b872dd", // transferFrom(address,address,uint256)
+  "0x42842e0e", // safeTransferFrom(address,address,uint256)
+  "0xb88d4fde", // safeTransferFrom(address,address,uint256,bytes)
 ] as const;
+
+function dedupeAddressesCaseInsensitive(addresses: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const addr of addresses) {
+    const lower = addr.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      out.push(addr);
+    }
+  }
+  return out;
+}
 
 export interface SpendingRuleDraft {
   id: string;
@@ -130,10 +147,30 @@ export function auditCovenantSpec(spec: CovenantSpec): {
     });
   }
 
-  // SDK structural validation + bounding validation
+  // SDK structural validation + bounding validation across all spendingRules
   try {
     validateSpendingRules(spec.spendingRules);
     checkValuePermissionRules(spec.permissions, spec.spendingRules);
+    for (const rule of spec.spendingRules) {
+      if (rule.perTxLimit && rule.dailyLimit) {
+        const p = BigInt(rule.perTxLimit);
+        const d = BigInt(rule.dailyLimit);
+        if (d > 0n && p > d) {
+          throw new Error(`Rule "${rule.id}" perTxLimit (${p}) exceeds dailyLimit (${d}).`);
+        }
+      }
+      for (const dl of rule.denomLimits ?? []) {
+        if (dl.perTxLimit && dl.dailyLimit) {
+          const p = BigInt(dl.perTxLimit);
+          const d = BigInt(dl.dailyLimit);
+          if (d > 0n && p > d) {
+            throw new Error(
+              `Rule "${rule.id}" denomLimit (${dl.denom}) perTxLimit (${p}) exceeds dailyLimit (${d}).`,
+            );
+          }
+        }
+      }
+    }
     findings.push({
       code: "NATIVE_SPENDING_RULES_VALID",
       severity: "PASS",
@@ -160,7 +197,7 @@ export function auditCovenantSpec(spec: CovenantSpec): {
 
   // Check ERC-20 blind spot mitigation
   for (const tok of spec.erc20Tokens) {
-    if (tok.perTxUnits > tok.dailyUnits || tok.dailyUnits <= 0n) {
+    if (tok.perTxUnits <= 0n || tok.perTxUnits > tok.dailyUnits || tok.dailyUnits <= 0n) {
       findings.push({
         code: "ERC20_COVENANT_INVALID",
         severity: "CRITICAL_BLOCK",
@@ -194,19 +231,26 @@ export function auditCovenantSpec(spec: CovenantSpec): {
       detail: `maxTxs=${spec.maxTxsPerWindow} must be within 1..${MAX_EVM_WINDOW_TXS}.`,
     });
   }
-  if (spec.allowedTargets.length === 0 || spec.allowedTargets.length > MAX_EVM_WINDOW_TARGETS) {
+  const effectiveWindowTargets = dedupeAddressesCaseInsensitive([
+    spec.vaultAddress,
+    ...spec.allowedTargets,
+  ]);
+  if (
+    spec.allowedTargets.length === 0 ||
+    effectiveWindowTargets.length > MAX_EVM_WINDOW_TARGETS
+  ) {
     findings.push({
       code: "WINDOW_TARGETS_INVALID",
       severity: "CRITICAL_BLOCK",
       title: "Scoped EVM window requires explicit allowlisted target(s)",
-      detail: `Provide 1..${MAX_EVM_WINDOW_TARGETS} allowlisted targets; unbounded EVM windows are rejected.`,
+      detail: `Including vaultAddress, deduplicated window targets (${effectiveWindowTargets.length}) must be within 1..${MAX_EVM_WINDOW_TARGETS}; unbounded or oversized windows are rejected.`,
     });
   } else {
     findings.push({
       code: "SCOPED_EVM_WINDOW_READY",
       severity: "PASS",
       title: "Scoped EVM window strictly pinned to target allowlist",
-      detail: `${spec.allowedTargets.length} target(s), ${spec.maxTxsPerWindow} max txs, ${spec.windowBlocks} blocks.`,
+      detail: `${spec.allowedTargets.length} target(s) (${effectiveWindowTargets.length} with vault), ${spec.maxTxsPerWindow} max txs, ${spec.windowBlocks} blocks.`,
     });
   }
 
@@ -218,8 +262,8 @@ export function auditCovenantSpec(spec: CovenantSpec): {
         findings.push({
           code: "DANGEROUS_SELECTOR_ALLOWED",
           severity: "CRITICAL_BLOCK",
-          title: `Dangerous approval selector ${normalized} attempted for ${target}`,
-          detail: `Selectors approve(0x095ea7b3), setApprovalForAll(0xa22cb465), increaseAllowance(0x39509351) are forbidden by default.`,
+          title: `Blocked token approval/transfer selector ${normalized} attempted for ${target}`,
+          detail: `Selectors approve(0x095ea7b3), setApprovalForAll(0xa22cb465), increaseAllowance(0x39509351), transfer(0xa9059cbb), transferFrom(0x23b872dd), and safeTransferFrom(0x42842e0e/0xb88d4fde) are forbidden in executeGuardedCall.`,
         });
       }
     }
@@ -250,7 +294,13 @@ export function compileCovenantBundle(spec: CovenantSpec): CompiledCovenantBundl
     );
   }
 
-  const windowTargets = Array.from(new Set([spec.vaultAddress, ...spec.allowedTargets]));
+  const windowTargets = dedupeAddressesCaseInsensitive([spec.vaultAddress, ...spec.allowedTargets]);
+  if (windowTargets.length > MAX_EVM_WINDOW_TARGETS) {
+    throw new CovenantCompilationError(
+      `Deduplicated windowTargets (${windowTargets.length}) exceed MAX_EVM_WINDOW_TARGETS (${MAX_EVM_WINDOW_TARGETS}).`,
+      audit.findings,
+    );
+  }
   const evmWindowMsg = openEvmWindowMsg({
     sender: spec.ownerAddress,
     blocks: spec.windowBlocks,
@@ -284,7 +334,19 @@ export function compileCovenantBundle(spec: CovenantSpec): CompiledCovenantBundl
     throw new Error("compileCovenantBundle requires agentEd25519PrivateKeyHex.");
   }
 
-  const primaryRule = spec.spendingRules[0];
+  const compiledRules = spec.spendingRules.map((rule) => ({
+    id: rule.id,
+    enabled: rule.enabled,
+    perTxLimit: rule.perTxLimit,
+    dailyLimit: rule.dailyLimit,
+    allowedDenoms: rule.allowedDenoms,
+    allowedEvmCalls: rule.allowedEvmCalls,
+    denomLimits: rule.denomLimits?.map((dl) => ({
+      denom: dl.denom,
+      perTxLimit: dl.perTxLimit ?? "0",
+      dailyLimit: dl.dailyLimit ?? "0",
+    })),
+  }));
   const linkAuthenticatorMessages = linkAuthenticatorMsgs({
     owner: spec.ownerAddress,
     chainId: spec.chainId,
@@ -294,19 +356,7 @@ export function compileCovenantBundle(spec: CovenantSpec): CompiledCovenantBundl
     permissions: spec.permissions,
     expiryUnix: Math.floor(Date.now() / 1000) + spec.leaseSeconds,
     label: "covenant-pq-agent",
-    spendingRule: {
-      id: primaryRule.id,
-      enabled: primaryRule.enabled,
-      perTxLimit: primaryRule.perTxLimit,
-      dailyLimit: primaryRule.dailyLimit,
-      allowedDenoms: primaryRule.allowedDenoms,
-      allowedEvmCalls: primaryRule.allowedEvmCalls,
-      denomLimits: primaryRule.denomLimits?.map((dl) => ({
-        denom: dl.denom,
-        perTxLimit: dl.perTxLimit ?? "0",
-        dailyLimit: dl.dailyLimit ?? "0",
-      })),
-    },
+    spendingRules: compiledRules,
   });
 
   return {

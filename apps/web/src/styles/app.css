@@ -430,6 +430,12 @@ input.mono {
   border-radius: var(--radius-sm);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  max-width: 100%;
+}
+
+div.status-cell {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .status-pass {

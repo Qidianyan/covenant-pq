@@ -170,10 +170,12 @@ export function openAgentFlightRecord(args: {
   chainId: string;
   sealedRecord: SealedFlightRecord;
   recipientKeys: SealKeyPair;
+  expectedAgentPubkey?: Uint8Array | string;
 }): {
   payload: FlightRecordPayload;
   commitmentVerified: boolean;
   agentSignatureVerified: boolean;
+  agentPubkeyMatched: boolean;
 } {
   const envelopeBytes = envelopeFromText(args.sealedRecord.envelopeText);
   const aad = hexToBytes(args.sealedRecord.receiptCommitment);
@@ -196,7 +198,24 @@ export function openAgentFlightRecord(args: {
   );
   const pk = hexToBytes(`0x${args.sealedRecord.agentPubkeyHex}` as Hex);
   const sig = hexToBytes(`0x${args.sealedRecord.agentSignatureHex}` as Hex);
-  const agentSignatureVerified = pqVerify(pk, commitmentMsg, sig);
+
+  let agentPubkeyMatched = true;
+  let verifyKey = pk;
+  if (args.expectedAgentPubkey !== undefined) {
+    const expectedBytes =
+      typeof args.expectedAgentPubkey === "string"
+        ? hexToBytes(
+            (args.expectedAgentPubkey.startsWith("0x")
+              ? args.expectedAgentPubkey
+              : `0x${args.expectedAgentPubkey}`) as Hex,
+          )
+        : args.expectedAgentPubkey;
+    agentPubkeyMatched =
+      expectedBytes.length === pk.length && expectedBytes.every((b, idx) => b === pk[idx]);
+    verifyKey = expectedBytes;
+  }
+
+  const agentSignatureVerified = agentPubkeyMatched && pqVerify(verifyKey, commitmentMsg, sig);
 
   if (!commitmentVerified) {
     throw new Error("Decrypted flight record SHAKE-256 commitment mismatch.");
@@ -206,5 +225,6 @@ export function openAgentFlightRecord(args: {
     payload,
     commitmentVerified,
     agentSignatureVerified,
+    agentPubkeyMatched,
   };
 }

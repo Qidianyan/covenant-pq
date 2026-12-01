@@ -18,6 +18,7 @@ export type VaultActionLabel =
   | "SET_TOKEN_COVENANT"
   | "SET_TARGET_POLICY"
   | "UPDATE_AGENT_LEASE"
+  | "ROTATE_OWNER_PQC_KEY"
   | "EMERGENCY_FREEZE"
   | "UNFREEZE_VAULT";
 
@@ -56,6 +57,16 @@ export interface UpdateAgentLeaseOrder {
   deadline: bigint;
 }
 
+export interface RotateOwnerPqcKeyOrder {
+  action: "ROTATE_OWNER_PQC_KEY";
+  vaultAddress: Address;
+  evmChainId: bigint;
+  newPqcPubkey: Hex;
+  scheme: number;
+  nonce: bigint;
+  deadline: bigint;
+}
+
 export interface EmergencyFreezeOrder {
   action: "EMERGENCY_FREEZE";
   vaultAddress: Address;
@@ -77,6 +88,7 @@ export type VaultPqcOrder =
   | SetTokenCovenantOrder
   | SetTargetPolicyOrder
   | UpdateAgentLeaseOrder
+  | RotateOwnerPqcKeyOrder
   | EmergencyFreezeOrder
   | UnfreezeVaultOrder;
 
@@ -169,6 +181,29 @@ export function computeVaultOrderDigest(order: VaultPqcOrder): Hex {
             order.newAgentController,
             order.leaseSeconds,
             order.newMaxTxPerEpoch,
+            order.nonce,
+            order.deadline,
+          ],
+        ),
+      );
+    case "ROTATE_OWNER_PQC_KEY":
+      return keccak256(
+        encodeAbiParameters(
+          [
+            { type: "string" },
+            { type: "address" },
+            { type: "uint256" },
+            { type: "bytes32" },
+            { type: "uint8" },
+            { type: "uint256" },
+            { type: "uint256" },
+          ],
+          [
+            order.action,
+            order.vaultAddress,
+            order.evmChainId,
+            keccak256(order.newPqcPubkey),
+            order.scheme,
             order.nonce,
             order.deadline,
           ],

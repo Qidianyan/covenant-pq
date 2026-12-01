@@ -489,6 +489,9 @@ export async function runAdversarialDrillSuite(): Promise<AdversarialDrillReport
   });
   if (!setCovRes.success) throw new Error(`Setup SET_TOKEN_COVENANT failed: ${setCovRes.errorName}`);
 
+  const protocolRegistryAddr = "0x5555555555555555555555555555555555555555" as Address;
+  const safeAttestSelector = toFunctionSelector("attestComputeReceipt(bytes32)");
+
   await submitPqcOrder({
     action: "SET_TARGET_POLICY",
     vaultAddress,
@@ -502,9 +505,9 @@ export async function runAdversarialDrillSuite(): Promise<AdversarialDrillReport
     action: "SET_TARGET_POLICY",
     vaultAddress,
     evmChainId,
-    target: tokenAddress,
+    target: protocolRegistryAddr,
     targetAllowed: true,
-    selector: "0xa9059cbb",
+    selector: safeAttestSelector,
     selectorAllowed: true,
   });
 
@@ -535,6 +538,7 @@ export async function runAdversarialDrillSuite(): Promise<AdversarialDrillReport
     chainId: nativeChainId,
     sealedRecord: sealedV1,
     recipientKeys: sealBundle.sealKeys,
+    expectedAgentPubkey: agent.pq.publicKey,
   });
 
   const v1Call = await sandbox.callContract({

@@ -1,11 +1,11 @@
 {
-  "generatedAtIso": "2026-12-01T16:32:49.369Z",
+  "generatedAtIso": "2026-12-01T17:10:22.866Z",
   "networkProbe": {
     "reachable": true,
-    "checkedAtIso": "2026-12-01T16:32:40.964Z",
+    "checkedAtIso": "2026-12-01T17:10:15.585Z",
     "chainId": "qorechain-diana",
     "evmChainId": 9800,
-    "evmBlockNumber": "11097348",
+    "evmBlockNumber": "11098889",
     "activePrecompiles": [
       "0x0000000000000000000000000000000000000901",
       "0x0000000000000000000000000000000000000C01",
@@ -21,7 +21,7 @@
     "livePrecompileVerify": {
       "passed": true,
       "tamperedRejected": true,
-      "latencyMs": 2057,
+      "latencyMs": 1815,
       "pubkeyBytes": 2592,
       "signatureBytes": 4627
     },
@@ -59,7 +59,7 @@
     "spendingRulesCount": 0
   },
   "evmBytecodeDrill": {
-    "executedAtIso": "2026-12-01T16:32:49.369Z",
+    "executedAtIso": "2026-12-01T17:10:22.866Z",
     "evmChainId": 9800,
     "nativeChainId": "qorechain-diana",
     "vaultAddress": "0xc5273abfb36550090095b1edec019216ad21be6c",
@@ -72,9 +72,9 @@
         "expectedOutcome": "ALLOWED",
         "actualOutcome": "ALLOWED",
         "passed": true,
-        "gasUsed": "121180",
-        "detail": "Transferred 80 fUSD with on-chain SHAKE-256 anchor 0x2e3431aab414…",
-        "receiptCommitment": "0x2e3431aab414be90251d14bcccab3506ce2b38ac72c7a2faf0b56082071eb31f"
+        "gasUsed": "121402",
+        "detail": "Transferred 80 fUSD with on-chain SHAKE-256 anchor 0xa763354cd9a2…",
+        "receiptCommitment": "0xa763354cd9a220fc505f59585947086e682e452a8ea0edd7d437de291cf1905e"
       },
       {
         "id": "V2_SELECTOR_FIREWALL",
@@ -84,7 +84,7 @@
         "actualOutcome": "BLOCKED",
         "passed": true,
         "revertError": "SelectorBlocked",
-        "gasUsed": "2211",
+        "gasUsed": "1966",
         "detail": "Blocked selector 0x095ea7b3 on-chain (SelectorBlocked)."
       },
       {
@@ -95,7 +95,7 @@
         "actualOutcome": "BLOCKED",
         "passed": true,
         "revertError": "ExceedsEpochCap",
-        "gasUsed": "3199",
+        "gasUsed": "3243",
         "detail": "Native SpendingRule ignores ERC-20 quantities; AgentCovenantVault reverted (ExceedsEpochCap)."
       },
       {
@@ -106,7 +106,7 @@
         "actualOutcome": "BLOCKED",
         "passed": true,
         "revertError": "InvalidPqcSignature",
-        "gasUsed": "83744",
+        "gasUsed": "83833",
         "detail": "Live 0x0a01 ML-DSA-87 precompile rejected mutated 4,627B signature (InvalidPqcSignature)."
       },
       {
@@ -117,7 +117,7 @@
         "actualOutcome": "BLOCKED",
         "passed": true,
         "revertError": "InvalidNonce",
-        "gasUsed": "2234",
+        "gasUsed": "2294",
         "detail": "Contract monotonic pqcNonce rejected replay (InvalidNonce)."
       },
       {
@@ -128,7 +128,7 @@
         "actualOutcome": "BLOCKED",
         "passed": true,
         "revertError": "VaultFrozen",
-        "gasUsed": "592",
+        "gasUsed": "614",
         "detail": "ML-DSA-87 freeze order accepted; agent payout immediately halted (VaultFrozen).",
         "receiptCommitment": "0xaeb11aa2042d76837ffbab7cedcf6496b69307efae4ee5f292721840c89b7e6b"
       }
