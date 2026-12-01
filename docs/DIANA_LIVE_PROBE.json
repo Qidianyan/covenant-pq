@@ -1,0 +1,140 @@
+{
+  "generatedAtIso": "2026-12-01T16:30:18.898Z",
+  "networkProbe": {
+    "reachable": true,
+    "checkedAtIso": "2026-12-01T16:30:08.946Z",
+    "chainId": "qorechain-diana",
+    "evmChainId": 9800,
+    "evmBlockNumber": "11097246",
+    "activePrecompiles": [
+      "0x0000000000000000000000000000000000000901",
+      "0x0000000000000000000000000000000000000C01",
+      "0x0000000000000000000000000000000000000a01",
+      "0x0000000000000000000000000000000000000a02"
+    ],
+    "abstractAccountConfig": {
+      "enabled": true,
+      "maxSessionKeys": 10,
+      "maxSpendingRules": 5,
+      "defaultSessionTtl": "86400"
+    },
+    "livePrecompileVerify": {
+      "passed": true,
+      "tamperedRejected": true,
+      "latencyMs": 1235,
+      "pubkeyBytes": 2592,
+      "signatureBytes": 4627
+    },
+    "consensusParams": {
+      "blockTime": "5000",
+      "baseGasPrice": "100",
+      "validatorSetSize": "4",
+      "epoch": "1"
+    }
+  },
+  "accountTelemetry": {
+    "bech32Address": "qor1skx80zd2rrhxlw6aupnxp2ffptwvt36f8kf2v8",
+    "uqorBalance": "0",
+    "pqcStatus": {
+      "registered": false
+    },
+    "kemKey": {
+      "found": false
+    },
+    "evmWindow": {
+      "found": false,
+      "live": false,
+      "openedHeight": "0",
+      "expiryHeight": "0",
+      "maxTxs": "0",
+      "usedTxs": "0",
+      "maxValue": "0",
+      "usedValue": "0",
+      "remainingBlocks": "0",
+      "remainingTxs": "0",
+      "remainingValue": "0",
+      "nativeOnly": false,
+      "allowedTargets": []
+    },
+    "spendingRulesCount": 0
+  },
+  "evmBytecodeDrill": {
+    "executedAtIso": "2026-12-01T16:30:18.898Z",
+    "evmChainId": 9800,
+    "nativeChainId": "qorechain-diana",
+    "vaultAddress": "0xc5273abfb36550090095b1edec019216ad21be6c",
+    "tokenAddress": "0x39529fda4cbb4f8bfca2858f9bfaeb28b904adc0",
+    "vectors": [
+      {
+        "id": "V1_BOUNDED_ERC20",
+        "name": "Bounded ERC-20 Vendor Payout + ML-KEM-1024 Receipt",
+        "attackClass": "Baseline Legitimate Execution",
+        "expectedOutcome": "ALLOWED",
+        "actualOutcome": "ALLOWED",
+        "passed": true,
+        "gasUsed": "121180",
+        "detail": "Transferred 80 fUSD with on-chain SHAKE-256 anchor 0xb71137dc0799…",
+        "receiptCommitment": "0xb71137dc0799cc86842e1d0688cd740d34aa46f197b2d09aa4ed6369539ae166"
+      },
+      {
+        "id": "V2_SELECTOR_FIREWALL",
+        "name": "Prompt-Injected Unlimited ERC-20 approve(MAX_UINT)",
+        "attackClass": "Calldata Selector Escalation",
+        "expectedOutcome": "BLOCKED",
+        "actualOutcome": "BLOCKED",
+        "passed": true,
+        "revertError": "SelectorBlocked",
+        "gasUsed": "2211",
+        "detail": "Blocked selector 0x095ea7b3 on-chain (SelectorBlocked)."
+      },
+      {
+        "id": "V3_EPOCH_CAP_EXHAUST",
+        "name": "Split-Tx 24h ERC-20 Epoch Cap Exhaustion (80 + 80 > 150 fUSD)",
+        "attackClass": "ERC-20 Blind-Spot & Velocity Drain",
+        "expectedOutcome": "BLOCKED",
+        "actualOutcome": "BLOCKED",
+        "passed": true,
+        "revertError": "ExceedsEpochCap",
+        "gasUsed": "3199",
+        "detail": "Native SpendingRule ignores ERC-20 quantities; AgentCovenantVault reverted (ExceedsEpochCap)."
+      },
+      {
+        "id": "V4_TAMPERED_MLDSA87",
+        "name": "Forged Policy Order (1-Bit Mutated ML-DSA-87 Signature)",
+        "attackClass": "Post-Quantum Precompile 0x0a01 Integrity",
+        "expectedOutcome": "BLOCKED",
+        "actualOutcome": "BLOCKED",
+        "passed": true,
+        "revertError": "InvalidPqcSignature",
+        "gasUsed": "83744",
+        "detail": "Live 0x0a01 ML-DSA-87 precompile rejected mutated 4,627B signature (InvalidPqcSignature)."
+      },
+      {
+        "id": "V5_NONCE_REPLAY",
+        "name": "Stale Nonce Policy Replay (Re-submitting Nonce 0)",
+        "attackClass": "Replay Protection",
+        "expectedOutcome": "BLOCKED",
+        "actualOutcome": "BLOCKED",
+        "passed": true,
+        "revertError": "InvalidNonce",
+        "gasUsed": "2234",
+        "detail": "Contract monotonic pqcNonce rejected replay (InvalidNonce)."
+      },
+      {
+        "id": "V6_PQC_KILL_SWITCH",
+        "name": "Relayed ML-DSA-87 Kill-Switch Freeze Halts Compromised Agent",
+        "attackClass": "Q-Day Emergency Circuit-Breaker",
+        "expectedOutcome": "BLOCKED",
+        "actualOutcome": "BLOCKED",
+        "passed": true,
+        "revertError": "VaultFrozen",
+        "gasUsed": "592",
+        "detail": "ML-DSA-87 freeze order accepted; agent payout immediately halted (VaultFrozen).",
+        "receiptCommitment": "0xaeb11aa2042d76837ffbab7cedcf6496b69307efae4ee5f292721840c89b7e6b"
+      }
+    ],
+    "allPassed": true,
+    "kemEnvelopeBytes": 2344,
+    "kemDecryptionVerified": true
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "@covenant-pq/mcp",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "covenant-pq-mcp": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@covenant-pq/core": "*",
+    "@modelcontextprotocol/sdk": "^1.24.0",
+    "zod": "^3.25.0"
+  }
+}

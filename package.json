@@ -1,0 +1,46 @@
+{
+  "name": "covenant-pq",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CovenantPQ: Post-Quantum AI Agent Covenants, ML-KEM-1024 Sealed Flight-Recorder, and On-Chain pqcVerify Vault for QoreChain",
+  "license": "Apache-2.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "compile": "node scripts/compile-contracts.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.base.json && tsc --noEmit -p apps/web/tsconfig.json",
+    "build": "npm run compile && npm run build --workspace=@covenant-pq/core && npm run build --workspace=@covenant-pq/mcp && npm run build --workspace=@covenant-pq/web",
+    "probe:diana": "node scripts/probe-diana.mjs",
+    "deploy:diana": "node scripts/deploy-diana.mjs",
+    "mcp": "node packages/mcp/dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.24.0",
+    "@noble/curves": "^1.8.1",
+    "@noble/hashes": "^1.7.1",
+    "@noble/post-quantum": "^0.4.1",
+    "@qorechain/evm": "^0.14.0",
+    "@qorechain/mcp": "^0.1.1",
+    "@qorechain/pqc": "^0.2.3",
+    "@qorechain/qoreseal": "^0.1.0",
+    "@qorechain/qoresign": "^0.2.0",
+    "@qorechain/sdk": "^0.14.0",
+    "@qorechain/wallet-adapter": "^0.6.0",
+    "viem": "^2.23.0"
+  },
+  "devDependencies": {
+    "@ethereumjs/common": "^10.1.0",
+    "@ethereumjs/evm": "^10.1.3",
+    "@ethereumjs/statemanager": "^10.1.0",
+    "@ethereumjs/util": "^10.1.0",
+    "@ethereumjs/vm": "^10.1.3",
+    "@types/node": "^22.13.0",
+    "solc": "0.8.28",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
