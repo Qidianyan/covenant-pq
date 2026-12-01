@@ -47,8 +47,11 @@ const report = {
 };
 
 const jsonOut = JSON.stringify(report, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2);
-fs.mkdirSync(path.join(rootDir, "docs"), { recursive: true });
-fs.writeFileSync(path.join(rootDir, "docs/DIANA_LIVE_PROBE.json"), jsonOut);
+const outPath = process.env.DIANA_PROBE_OUT
+  ? path.resolve(process.env.DIANA_PROBE_OUT)
+  : path.join(rootDir, "docs/DIANA_LIVE_PROBE.json");
+fs.mkdirSync(path.dirname(outPath), { recursive: true });
+fs.writeFileSync(outPath, jsonOut);
 
 console.log("=== QoreChain Diana Live Probe ===");
 console.log(
